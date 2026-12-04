@@ -1,0 +1,65 @@
+# Virtual Environments
+.venv/
+venv/
+env/
+.env/
+
+# Python Cache & Bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.ipynb_checkpoints/
+.pytest_cache/
+
+# Frontend Dependencies, Caches & Build Outputs
+node_modules/
+frontend/node_modules/
+.vite/
+frontend/.vite/
+dist/
+frontend/dist/
+
+# Local Environment Files & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.streamlit/secrets.toml
+
+# Local Dataset Files (prevent committing large CSV files)
+data/*.csv
+data/*.zip
+*.csv
+*.zip
+
+# Model checkpoints / serialized artifacts
+models/*.joblib
+models/*.pkl
+ml/artifacts/*.joblib
+ml/artifacts/*.pkl
+*.joblib
+*.pkl
+
+# Local SQLite database
+data/*.db
+*.db
+
+# Temporary & Log Files
+*.log
+*.tmp
+*.bak
+.cache/
+
+# macOS / OS files
+.DS_Store
+Thumbs.db
+
+# FraudLens: explicitly exclude local credentials
+.streamlit/credentials.toml
+
+# Include trained FraudLens models
+!models/*.joblib
+
+# Streamlit local credentials
+.streamlit/credentials.toml
