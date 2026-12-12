@@ -1,14 +1,49 @@
 # FRAUDLENS: Credit Card Fraud Detection
-### An Imbalance-Aware Comparative Study // Cyber Fraud Detection System
+### An Imbalance-Aware Comparative Study // AI Transaction Risk Intelligence
 
+[![Live Application](https://img.shields.io/badge/Live_Demo-FraudLens_on_Render-6366F1?style=for-the-badge&logo=render&logoColor=white)](https://fraudlens-7on9.onrender.com/)
 [![Python](https://img.shields.io/badge/Python-3.9+-38ff8e?style=for-the-badge&logo=python&logoColor=black)](https://www.python.org/)
 [![Scikit-Learn](https://img.shields.io/badge/Scikit--Learn-1.3+-65f8ff?style=for-the-badge&logo=scikitlearn&logoColor=black)](https://scikit-learn.org/)
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.28+-ff65d8?style=for-the-badge&logo=streamlit&logoColor=black)](https://streamlit.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-white?style=for-the-badge)](LICENSE)
 
-**FraudLens** is an intelligent machine learning research project and interactive cybersecurity dashboard.
+**FraudLens** is an intelligent machine learning research project and interactive fraud investigation platform.
 
 It investigates the challenge of **extreme class imbalance** in credit card transaction data, comparing an unweighted **Standard Logistic Regression baseline** against a **Cost-Sensitive Balanced Logistic Regression** (`class_weight="balanced"`) on the exact same held-out test data.
+
+---
+
+## Live Demo & Public Deployment
+
+[![Open FraudLens Live](https://img.shields.io/badge/Open_Live_Application-fraudlens--7on9.onrender.com-10B981?style=for-the-badge)](https://fraudlens-7on9.onrender.com/)
+
+- **Live Application:** https://fraudlens-7on9.onrender.com/
+- **GitHub Repository:** https://github.com/SanjithTarigopula/FraudLens
+- **Dataset:** https://github.com/SanjithTarigopula/FraudLens/releases/tag/dataset-v1
+- **API Health Check:** https://fraudlens-7on9.onrender.com/api/health
+
+### Deployment Architecture
+FraudLens is publicly deployed on **Render's Free Web Service** using **Docker**:
+- **Single-Origin Serving:** The built React frontend (`frontend/dist`) and FastAPI backend (`/api/*`) are served from the same application and origin.
+- **Model Startup Loading:** Both trained Logistic Regression pipelines (`ml/artifacts/fraudlens_bundle.joblib`) are loaded during backend startup without retraining.
+- **External Dataset Hosting:** The European Credit Card Fraud Detection dataset (`creditcard.csv`) is hosted separately via [GitHub Releases (`dataset-v1`)](https://github.com/SanjithTarigopula/FraudLens/releases/tag/dataset-v1) and fetched on startup when missing locally.
+- **Health Check Endpoint:** The FastAPI backend exposes [`/api/health`](https://fraudlens-7on9.onrender.com/api/health) for uptime and readiness verification.
+
+### Verified Production Configuration
+| Property | Verified Value |
+| :--- | :--- |
+| **Dataset records** | `284,807` |
+| **Features** | `30` |
+| **Models loaded** | `baseline_lr`, `balanced_lr` |
+| **Held-out test size** | `56,962` |
+| **Backend health status** | `ok` |
+
+> [!NOTE]
+> **Render Free-Tier Limitations:**
+> - The service can **spin down after inactivity**.
+> - **Initial requests after sleeping** may take extra time while the container wakes up and prepares the runtime dataset index.
+> - **Local filesystem storage is ephemeral** (`/tmp`).
+> - **Prediction history stored in SQLite** may be lost after service restarts, sleeps, or redeployments.
 
 ---
 
@@ -201,7 +236,7 @@ Nested React Router paths (such as `/analyzer`, `/models`, `/threshold`, `/batch
 4. Render monitors `/api/health` and exposes the unified FraudLens app at a single HTTPS URL.
 
 > [!NOTE]
-> Render's Free plan provides ~512 MB RAM and ephemeral `/tmp` storage. Because loading the full 144 MB CSV (~284,807 rows) into Pandas alongside Python/Scikit-learn peaks around ~503–513 MB RSS, cold boots or concurrent requests can encounter out-of-memory limits on the 512 MB Free tier.
+> On Render's Free tier, instances can spin down after inactivity (causing slower initial requests on wake-up), and `/tmp` filesystem storage is ephemeral—meaning cached dataset files and SQLite prediction history (`/tmp/analysis_history.db`) may be reset after restarts or redeployments.
 
 ### 6. Legacy Streamlit Interface (Retained for Compatibility)
 ```bash
