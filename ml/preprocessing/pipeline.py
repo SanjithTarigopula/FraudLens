@@ -46,16 +46,20 @@ FEATURE_DESCRIPTIONS: List[Dict[str, str]] = [
 ]
 
 
-def compute_amount_distribution_payload(df: pd.DataFrame, num_bins: int = 28) -> Dict[str, Any]:
+def compute_amount_payload_from_arrays(
+    amounts_legit: np.ndarray,
+    amounts_fraud: np.ndarray,
+    num_bins: int = 28,
+) -> Dict[str, Any]:
     """
     Computes log10(Amount + 1) histogram densities and summary statistics
-    separately for Legitimate (Class=0) and Fraudulent (Class=1) records.
+    directly from 1D NumPy Amount arrays for Legitimate (0) and Fraudulent (1).
     """
-    amounts_legit = df[df["Class"] == 0]["Amount"]
-    amounts_fraud = df[df["Class"] == 1]["Amount"]
+    arr_legit = np.asarray(amounts_legit, dtype=np.float64)
+    arr_fraud = np.asarray(amounts_fraud, dtype=np.float64)
 
-    log_legit = np.log10(amounts_legit.to_numpy(dtype=np.float64) + 1.0)
-    log_fraud = np.log10(amounts_fraud.to_numpy(dtype=np.float64) + 1.0)
+    log_legit = np.log10(arr_legit + 1.0)
+    log_fraud = np.log10(arr_fraud + 1.0)
 
     max_val = float(max(log_legit.max(), log_fraud.max()))
     bin_edges = np.linspace(0.0, max_val, num_bins + 1)
@@ -77,22 +81,32 @@ def compute_amount_distribution_payload(df: pd.DataFrame, num_bins: int = 28) ->
             }
         )
 
-    def _stats(series: pd.Series) -> Dict[str, Any]:
+    def _stats(arr: np.ndarray) -> Dict[str, Any]:
         return {
-            "count": int(len(series)),
-            "min": round(float(series.min()), 2),
-            "q25": round(float(series.quantile(0.25)), 2),
-            "median": round(float(series.median()), 2),
-            "mean": round(float(series.mean()), 2),
-            "q75": round(float(series.quantile(0.75)), 2),
-            "max": round(float(series.max()), 2),
+            "count": int(len(arr)),
+            "min": round(float(np.min(arr)), 2),
+            "q25": round(float(np.quantile(arr, 0.25)), 2),
+            "median": round(float(np.median(arr)), 2),
+            "mean": round(float(np.mean(arr)), 2),
+            "q75": round(float(np.quantile(arr, 0.75)), 2),
+            "max": round(float(np.max(arr)), 2),
         }
 
     return {
         "bins": bins_payload,
-        "legitimate_stats": _stats(amounts_legit),
-        "fraud_stats": _stats(amounts_fraud),
+        "legitimate_stats": _stats(arr_legit),
+        "fraud_stats": _stats(arr_fraud),
     }
+
+
+def compute_amount_distribution_payload(df: pd.DataFrame, num_bins: int = 28) -> Dict[str, Any]:
+    """
+    Computes log10(Amount + 1) histogram densities and summary statistics
+    separately for Legitimate (Class=0) and Fraudulent (Class=1) records.
+    """
+    amounts_legit = df.loc[df["Class"] == 0, "Amount"].to_numpy(dtype=np.float64)
+    amounts_fraud = df.loc[df["Class"] == 1, "Amount"].to_numpy(dtype=np.float64)
+    return compute_amount_payload_from_arrays(amounts_legit, amounts_fraud, num_bins=num_bins)
 
 
 def get_dataset_preview_rows(

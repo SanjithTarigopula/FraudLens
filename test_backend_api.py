@@ -278,6 +278,66 @@ def run_backend_tests():
     assert r_api_missing.status_code == 404
     assert r_api_missing.json().get("detail") == "API endpoint not found."
     print("[PASS] Unified SPA fallback & /api/* priority")
+
+    # 10. Streaming DatasetStore & multi-chunk batch parity verification
+    from data_utils import get_dataset_summary
+    from ml.preprocessing.pipeline import compute_amount_distribution_payload, get_dataset_preview_rows
+    from model import predict_batch_transactions, validate_and_prepare_batch_df
+
+    df_full = load_dataset()
+    expected_summary = get_dataset_summary(df_full)
+    actual_stats = client.get("/api/dataset/stats").json()
+    assert actual_stats["summary"] == expected_summary, (
+        f"Summary mismatch: {actual_stats['summary']} vs {expected_summary}"
+    )
+    assert actual_stats["amount_distribution"] == compute_amount_distribution_payload(df_full)
+
+    for cls_filter in ("all", "legitimate", "fraud"):
+        actual_prev = client.get(f"/api/dataset/preview?class_filter={cls_filter}&limit=50").json()["rows"]
+        expected_prev = get_dataset_preview_rows(df_full, class_filter=cls_filter, limit=50)
+        assert actual_prev == expected_prev, f"Preview mismatch for {cls_filter}"
+
+    for test_idx in (0, 541, 623, 4920, 12345, 284806):
+        s_json = client.get(f"/api/dataset/sample/{test_idx}").json()
+        assert s_json["isolated_ground_truth"] == int(df_full["Class"].iloc[test_idx])
+        for col in TRANSACTION_FEATURE_ORDER:
+            assert np.isclose(s_json["features"][col], float(df_full[col].iloc[test_idx]), rtol=1e-12, atol=1e-12)
+
+    # Multi-chunk batch (>5,000 rows) with invalid rows across chunk boundary
+    chunk_test_df = df_full.iloc[:6000].copy()
+    chunk_test_df.iloc[12, chunk_test_df.columns.get_loc("Amount")] = -5.0  # Chunk 0 invalid
+    chunk_test_df.iloc[5250, chunk_test_df.columns.get_loc("Time")] = -1.0  # Chunk 1 invalid
+    csv_payload = chunk_test_df.to_csv(index=False).encode("utf-8")
+
+    r_multi = client.post(
+        "/api/batch/predict",
+        files={"file": ("multi_chunk.csv", io.BytesIO(csv_payload), "text/csv")},
+        data={"threshold": "0.50"},
+    )
+    assert r_multi.status_code == 200, r_multi.text
+    multi_json = r_multi.json()
+
+    prep_ref = validate_and_prepare_batch_df(chunk_test_df)
+    ref_out = predict_batch_transactions(
+        features_df=prep_ref["features_df"],
+        baseline_pipeline=exp["baseline_model"],
+        balanced_pipeline=exp["balanced_model"],
+        threshold=0.50,
+        isolated_class=prep_ref["isolated_class"],
+    )
+    assert multi_json["summary"]["total_uploaded_rows"] == 6000
+    assert multi_json["summary"]["valid_transactions"] == ref_out["total_transactions"] == 5998
+    assert multi_json["summary"]["invalid_row_indices"] == [12, 5250]
+    assert multi_json["summary"]["balanced_fraud_count"] == ref_out["balanced_fraud_count"]
+    assert multi_json["summary"]["standard_fraud_count"] == ref_out["standard_fraud_count"]
+    assert multi_json["results"][0]["Row_Index"] == 0
+    assert multi_json["results"][-1]["Row_Index"] == 5999
+    assert np.isclose(
+        multi_json["results"][541 - 1]["Balanced_Fraud_Prob"],  # index 541 shifted by skipped row 12
+        float(ref_out["results_df"].loc[ref_out["results_df"]["Row_Index"] == 541, "Balanced_Fraud_Prob"].iloc[0]),
+        atol=1e-6,
+    )
+    print("[PASS] Streaming DatasetStore & multi-chunk batch parity verified")
     print("\n[SUCCESS] ALL FASTAPI BACKEND TESTS PASSED!")
 
 

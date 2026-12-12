@@ -6,6 +6,7 @@ preprocessing, scikit-learn pipelines, evaluation curves, explainability,
 threshold simulation, and batch CSV scoring.
 """
 
+import gc
 import io
 import math
 import re
@@ -22,6 +23,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from app.database.repository import init_db, save_analysis_record  # noqa: E402
 from app.models.registry import MODEL_METADATA  # noqa: E402
+from data_utils import ensure_dataset_file  # noqa: E402
 from ml.artifacts.store import load_or_build_ml_bundle  # noqa: E402
 from ml.evaluation.metrics import (  # noqa: E402
     build_curves_payload,
@@ -33,15 +35,11 @@ from ml.evaluation.metrics import (  # noqa: E402
     predict_transaction,
     serialize_model_metrics,
 )
+from ml.preprocessing.dataset_store import DatasetStore  # noqa: E402
 from ml.preprocessing.pipeline import (  # noqa: E402
     FEATURE_DESCRIPTIONS,
     TRANSACTION_FEATURE_ORDER,
-    compute_amount_distribution_payload,
-    get_dataset_preview_rows,
-    get_dataset_summary,
-    load_dataset,
     validate_and_build_transaction_df,
-    validate_and_prepare_batch_df,
 )
 
 
@@ -56,19 +54,22 @@ PRESET_SCENARIOS: List[Dict[str, Any]] = [
 
 
 class FraudLensMLService:
-    """Loads and caches dataset, pipelines, and held-out evaluation structures."""
+    """Loads compact dataset metadata, byte-offset index, and cached ML pipelines."""
 
     def __init__(self) -> None:
         init_db()
-        self.df: pd.DataFrame = load_dataset()
-        self.summary: Dict[str, Any] = get_dataset_summary(self.df)
-        self.bundle: Dict[str, Any] = load_or_build_ml_bundle(self.df)
-        self.amount_payload: Dict[str, Any] = compute_amount_distribution_payload(self.df)
+        self.dataset_path: Path = ensure_dataset_file()
+        self.dataset_store: DatasetStore = DatasetStore.load_or_build(self.dataset_path)
+        self.summary: Dict[str, Any] = self.dataset_store.summary
+        self.amount_payload: Dict[str, Any] = self.dataset_store.amount_distribution
+        # Load cached joblib bundle directly without reloading the full CSV into memory
+        self.bundle: Dict[str, Any] = load_or_build_ml_bundle()
         self.curves_payload: Dict[str, Any] = build_curves_payload(
             self.bundle["y_test"],
             self.bundle["results_baseline"]["y_proba"],
             self.bundle["results_balanced"]["y_proba"],
         )
+        gc.collect()
 
     def _pipeline_for(self, model_key: str):
         if model_key == "balanced_lr":
@@ -97,20 +98,11 @@ class FraudLensMLService:
         }
 
     def get_dataset_preview(self, class_filter: str = "all", limit: int = 25) -> Dict[str, Any]:
-        rows = get_dataset_preview_rows(self.df, class_filter=class_filter, limit=limit)
+        rows = self.dataset_store.get_preview_rows(class_filter=class_filter, limit=limit)
         return {"filter": class_filter, "count": len(rows), "rows": rows}
 
     def get_sample_transaction(self, row_index: int) -> Dict[str, Any]:
-        if row_index < 0 or row_index >= len(self.df):
-            raise ValueError(f"row_index {row_index} is out of bounds (0..{len(self.df) - 1}).")
-        row = self.df.iloc[row_index]
-        features = {col: float(row[col]) for col in TRANSACTION_FEATURE_ORDER}
-        return {
-            "row_index": int(row_index),
-            "features": features,
-            "isolated_ground_truth": int(row["Class"]),
-            "isolated_ground_truth_label": "Fraud" if int(row["Class"]) == 1 else "Legitimate",
-        }
+        return self.dataset_store.get_sample_transaction(row_index)
 
     def get_presets(self) -> List[Dict[str, Any]]:
         return PRESET_SCENARIOS
@@ -118,12 +110,12 @@ class FraudLensMLService:
     def _resolve_ground_truth(
         self, validated_df: pd.DataFrame, row_index: Optional[int], source_label: Optional[str]
     ) -> Dict[str, Any]:
-        if row_index is not None and 0 <= int(row_index) < len(self.df):
+        if row_index is not None and 0 <= int(row_index) < self.dataset_store.total_rows:
             idx = int(row_index)
-            orig = self.df[TRANSACTION_FEATURE_ORDER].iloc[idx].to_numpy(dtype=np.float64)
+            orig_feats, gt = self.dataset_store.read_row_and_class(idx)
+            orig = np.array([orig_feats[col] for col in TRANSACTION_FEATURE_ORDER], dtype=np.float64)
             curr = validated_df[TRANSACTION_FEATURE_ORDER].iloc[0].to_numpy(dtype=np.float64)
             if np.allclose(orig, curr, rtol=1e-9, atol=1e-9):
-                gt = int(self.df["Class"].iloc[idx])
                 return {
                     "row_index": idx,
                     "source_label": source_label or f"Dataset Row #{idx:,}",
@@ -334,8 +326,8 @@ class FraudLensMLService:
 
         if row_match:
             idx = int(row_match.group(1))
-            if idx < 0 or idx >= len(self.df):
-                raise ValueError(f"Row index {idx:,} is out of range (0..{len(self.df) - 1:,}).")
+            if idx < 0 or idx >= self.dataset_store.total_rows:
+                raise ValueError(f"Row index {idx:,} is out of range (0..{self.dataset_store.total_rows - 1:,}).")
             base = self.get_sample_transaction(idx)
             feats = dict(base["features"])
             if feature_overrides:
@@ -459,57 +451,125 @@ class FraudLensMLService:
             raise ValueError("Threshold must be a finite number between 0.0 and 1.0.")
         if not csv_bytes:
             raise ValueError("Uploaded CSV file is empty.")
+
+        expected = list(TRANSACTION_FEATURE_ORDER)
+        total_uploaded_rows = 0
+        valid_transactions = 0
+        invalid_row_indices: List[int] = []
+        balanced_fraud_count = 0
+        standard_fraud_count = 0
+        has_class_col = False
+        class_column_isolated = True
+        all_records: List[Dict[str, Any]] = []
+        saw_header = False
+
         try:
-            raw_df = pd.read_csv(io.BytesIO(csv_bytes))
+            reader = pd.read_csv(io.BytesIO(csv_bytes), chunksize=5000, low_memory=True)
+            for raw_chunk in reader:
+                if not saw_header:
+                    saw_header = True
+                    if len(raw_chunk.columns) > 200:
+                        raise ValueError("CSV contains too many columns (maximum 200 columns supported).")
+                    missing_cols = [col for col in expected if col not in raw_chunk.columns]
+                    if missing_cols:
+                        preview = ", ".join(missing_cols[:8])
+                        suffix = f" (+{len(missing_cols) - 8} more)" if len(missing_cols) > 8 else ""
+                        raise ValueError(
+                            f"Incompatible CSV schema: missing {len(missing_cols)} required column(s): {preview}{suffix}. "
+                            f"Expected 30 feature columns: Time, V1 through V28, and Amount."
+                        )
+                    has_class_col = "Class" in raw_chunk.columns
+                    if raw_chunk.empty:
+                        raise ValueError("Uploaded CSV file contains 0 rows.")
+
+                chunk_len = len(raw_chunk)
+                if total_uploaded_rows + chunk_len > 100_000:
+                    raise ValueError("CSV exceeds maximum batch size of 100,000 rows per upload.")
+
+                work_df = raw_chunk[expected].copy()
+                for col in expected:
+                    if work_df[col].dtype == bool:
+                        work_df[col] = np.nan
+                    else:
+                        work_df[col] = pd.to_numeric(work_df[col], errors="coerce")
+
+                finite_mask = np.isfinite(work_df.to_numpy(dtype=np.float64)).all(axis=1)
+                non_neg_mask = (work_df["Time"] >= 0.0) & (work_df["Amount"] >= 0.0)
+                valid_mask = pd.Series(finite_mask, index=work_df.index) & non_neg_mask
+
+                chunk_invalid = [int(i) for i in work_df.index[~valid_mask].tolist()]
+                if len(invalid_row_indices) < 25 and chunk_invalid:
+                    invalid_row_indices.extend(chunk_invalid[: 25 - len(invalid_row_indices)])
+
+                valid_features = work_df.loc[valid_mask].astype(np.float64)
+                if not valid_features.empty:
+                    isolated_chunk_class: Optional[pd.Series] = None
+                    if has_class_col and class_column_isolated:
+                        cls_coerced = pd.to_numeric(raw_chunk.loc[valid_mask, "Class"], errors="coerce")
+                        if cls_coerced.isin([0, 1]).all():
+                            isolated_chunk_class = cls_coerced.astype(np.int64)
+                        else:
+                            class_column_isolated = False
+                            for rec in all_records:
+                                rec.pop("Isolated_Ground_Truth", None)
+
+                    batch_out = predict_batch_transactions(
+                        features_df=valid_features,
+                        baseline_pipeline=self.bundle["baseline_model"],
+                        balanced_pipeline=self.bundle["balanced_model"],
+                        threshold=threshold,
+                        isolated_class=isolated_chunk_class,
+                    )
+                    valid_transactions += batch_out["total_transactions"]
+                    balanced_fraud_count += batch_out["balanced_fraud_count"]
+                    standard_fraud_count += batch_out["standard_fraud_count"]
+                    all_records.extend(batch_out["results_df"].to_dict(orient="records"))
+                    del batch_out
+
+                total_uploaded_rows += chunk_len
+                del raw_chunk, work_df, valid_features
         except UnicodeDecodeError:
             raise ValueError("Uploaded file is not valid UTF-8 CSV text.")
         except pd.errors.EmptyDataError:
             raise ValueError("Uploaded CSV file contains no data.")
+        except ValueError:
+            raise
         except Exception as err:
             raise ValueError(f"Unable to parse CSV file: {err}")
 
-        if len(raw_df.columns) > 200:
-            raise ValueError("CSV contains too many columns (maximum 200 columns supported).")
-        if len(raw_df) > 100_000:
-            raise ValueError("CSV exceeds maximum batch size of 100,000 rows per upload.")
+        if not saw_header or total_uploaded_rows == 0:
+            raise ValueError("Uploaded CSV file contains 0 rows.")
 
-        prep = validate_and_prepare_batch_df(raw_df)
-        batch_out = predict_batch_transactions(
-            features_df=prep["features_df"],
-            baseline_pipeline=self.bundle["baseline_model"],
-            balanced_pipeline=self.bundle["balanced_model"],
-            threshold=threshold,
-            isolated_class=prep["isolated_class"],
-        )
-        records = batch_out["results_df"].to_dict(orient="records")
+        if valid_transactions == 0:
+            raise ValueError(
+                "No valid transaction rows remain after validation. All rows contain missing, "
+                "non-numeric, non-finite, or negative Time/Amount values."
+            )
+
+        skipped_rows_count = total_uploaded_rows - valid_transactions
+        balanced_legit_count = valid_transactions - balanced_fraud_count
+        standard_legit_count = valid_transactions - standard_fraud_count
 
         return {
             "summary": {
-                "total_uploaded_rows": prep["total_uploaded_rows"],
-                "valid_transactions": batch_out["total_transactions"],
-                "skipped_rows_count": prep["skipped_rows_count"],
-                "invalid_row_indices": prep["invalid_row_indices"][:25],
-                "class_column_isolated": prep["isolated_class"] is not None,
-                "threshold": batch_out["threshold"],
-                "balanced_fraud_count": batch_out["balanced_fraud_count"],
-                "balanced_legit_count": batch_out["balanced_legit_count"],
-                "balanced_fraud_pct": round(batch_out["balanced_fraud_pct"], 2),
-                "standard_fraud_count": batch_out["standard_fraud_count"],
-                "standard_legit_count": batch_out["standard_legit_count"],
-                "standard_fraud_pct": round(batch_out["standard_fraud_pct"], 2),
+                "total_uploaded_rows": total_uploaded_rows,
+                "valid_transactions": valid_transactions,
+                "skipped_rows_count": skipped_rows_count,
+                "invalid_row_indices": invalid_row_indices[:25],
+                "class_column_isolated": bool(has_class_col and class_column_isolated),
+                "threshold": float(threshold),
+                "balanced_fraud_count": balanced_fraud_count,
+                "balanced_legit_count": balanced_legit_count,
+                "balanced_fraud_pct": round((balanced_fraud_count / valid_transactions) * 100.0, 2),
+                "standard_fraud_count": standard_fraud_count,
+                "standard_legit_count": standard_legit_count,
+                "standard_fraud_pct": round((standard_fraud_count / valid_transactions) * 100.0, 2),
             },
-            "results": records,
+            "results": all_records,
         }
 
     def generate_sample_batch_csv(self) -> str:
-        sample = pd.concat(
-            [
-                self.df[self.df["Class"] == 1].head(10),
-                self.df[self.df["Class"] == 0].head(40),
-            ],
-            axis=0,
-        )[TRANSACTION_FEATURE_ORDER]
-        return sample.to_csv(index=False)
+        return self.dataset_store.generate_sample_batch_csv()
 
 
 _SERVICE_INSTANCE: Optional[FraudLensMLService] = None

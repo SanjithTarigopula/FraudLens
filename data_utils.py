@@ -13,6 +13,8 @@ DESIGN RULES:
 - Provide clear, actionable error messages for beginners.
 """
 
+import gc
+import hashlib
 import logging
 import os
 from pathlib import Path
@@ -27,7 +29,7 @@ from sklearn.preprocessing import RobustScaler
 logger = logging.getLogger("fraudlens.data")
 
 DEFAULT_DATA_PATH = Path(__file__).resolve().parent / "data" / "creditcard.csv"
-PERSISTENT_DISK_DIR = Path("/var/data")
+EPHEMERAL_DATA_PATH = Path("/tmp/creditcard.csv")
 
 # The 31 required columns in the Kaggle Credit Card Fraud dataset
 REQUIRED_PCA_COLUMNS = [f"V{i}" for i in range(1, 29)]
@@ -35,17 +37,49 @@ REQUIRED_COLUMNS = ["Time"] + REQUIRED_PCA_COLUMNS + ["Amount", "Class"]
 
 
 def _resolve_default_data_path() -> Path:
-    """Resolves dataset path using FRAUDLENS_DATA_PATH, local file, or writable storage."""
+    """Resolves dataset path using FRAUDLENS_DATA_PATH, local file, or writable /tmp fallback."""
     configured = os.environ.get("FRAUDLENS_DATA_PATH", "").strip()
     if configured:
         return Path(configured)
     if DEFAULT_DATA_PATH.is_file() and DEFAULT_DATA_PATH.stat().st_size > 0:
         return DEFAULT_DATA_PATH
-    if PERSISTENT_DISK_DIR.is_dir() and os.access(PERSISTENT_DISK_DIR, os.W_OK):
-        return PERSISTENT_DISK_DIR / "creditcard.csv"
-    if DEFAULT_DATA_PATH.parent.exists() and os.access(DEFAULT_DATA_PATH.parent, os.W_OK):
-        return DEFAULT_DATA_PATH
-    return Path("/tmp/fraudlens/creditcard.csv")
+    return EPHEMERAL_DATA_PATH
+
+
+def _validate_csv_header_and_chunks(path: Path, chunksize: int = 5000) -> int:
+    """Validates CSV readability, non-emptiness, required columns, and binary Class in low-RAM chunks."""
+    total_rows = 0
+    try:
+        reader = pd.read_csv(path, chunksize=chunksize, low_memory=True)
+        for chunk in reader:
+            if total_rows == 0:
+                missing_columns = [col for col in REQUIRED_COLUMNS if col not in chunk.columns]
+                if missing_columns:
+                    raise ValueError(
+                        f"[ERROR] Invalid dataset format! Missing {len(missing_columns)} required column(s):\n"
+                        f"  {missing_columns}\n"
+                        f"Expected 31 columns: Time, V1 through V28, Amount, and Class."
+                    )
+            if chunk.empty:
+                continue
+            unique_labels = set(chunk["Class"].dropna().unique())
+            if not unique_labels.issubset({0, 1}):
+                invalid_labels = unique_labels - {0, 1}
+                raise ValueError(
+                    f"[ERROR] Target column 'Class' contains unexpected non-binary labels: {invalid_labels}.\n"
+                    f"Expected binary labels: 0 (Legitimate) and 1 (Fraudulent)."
+                )
+            total_rows += len(chunk)
+    except ValueError:
+        raise
+    except pd.errors.EmptyDataError:
+        raise ValueError(f"[ERROR] The CSV file at '{path}' is completely empty.")
+    except Exception as e:
+        raise ValueError(f"[ERROR] Unable to parse or read CSV file at '{path}'. Details: {e}")
+
+    if total_rows == 0:
+        raise ValueError(f"[ERROR] The dataset at '{path}' contains 0 rows.")
+    return total_rows
 
 
 def _read_and_validate_csv(path: Path) -> pd.DataFrame:
@@ -79,14 +113,14 @@ def _read_and_validate_csv(path: Path) -> pd.DataFrame:
     return df
 
 
-def _maybe_download_dataset(target_path: Path) -> Optional[pd.DataFrame]:
+def _maybe_download_dataset(target_path: Path) -> bool:
     """
-    Fetches and validates creditcard.csv from FRAUDLENS_DATASET_URL if configured
-    and the local dataset is unavailable. Returns the validated DataFrame when downloaded.
+    Fetches and validates creditcard.csv in streaming chunks from FRAUDLENS_DATASET_URL
+    when configured and missing locally. Returns True if downloaded, False otherwise.
     """
     url = os.environ.get("FRAUDLENS_DATASET_URL", "").strip()
     if not url:
-        return None
+        return False
     if not url.startswith("https://"):
         raise ValueError("FRAUDLENS_DATASET_URL must use a direct https:// download URL.")
 
@@ -109,10 +143,11 @@ def _maybe_download_dataset(target_path: Path) -> Optional[pd.DataFrame]:
         if not tmp_path.exists() or tmp_path.stat().st_size == 0:
             raise ValueError("Downloaded dataset file is empty.")
 
-        validated_df = _read_and_validate_csv(tmp_path)
+        row_count = _validate_csv_header_and_chunks(tmp_path, chunksize=5000)
         tmp_path.replace(target_path)
-        logger.info("Downloaded and validated dataset (%d rows) at %s.", len(validated_df), target_path)
-        return validated_df
+        gc.collect()
+        logger.info("Downloaded and validated dataset (%d rows) at %s.", row_count, target_path)
+        return True
     except Exception as exc:
         raise ValueError(
             f"Failed to download a valid FraudLens dataset from FRAUDLENS_DATASET_URL: {exc}"
@@ -125,6 +160,30 @@ def _maybe_download_dataset(target_path: Path) -> Optional[pd.DataFrame]:
                 pass
 
 
+def ensure_dataset_file(filepath: Optional[Union[str, Path]] = None) -> Path:
+    """
+    Resolves dataset path and triggers validated HTTPS download if missing and
+    FRAUDLENS_DATASET_URL is configured, without loading the full CSV into memory.
+    """
+    if filepath is None:
+        path = _resolve_default_data_path()
+        if not (path.is_file() and path.stat().st_size > 0):
+            _maybe_download_dataset(path)
+    else:
+        path = Path(filepath)
+
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"\n[ERROR] Dataset not found at: '{path}'\n\n"
+            f"HOW TO RESOLVE:\n"
+            f"1. Download 'creditcard.csv' from Kaggle:\n"
+            f"   https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud\n"
+            f"2. Place 'creditcard.csv' into: '{path}', OR\n"
+            f"3. Set FRAUDLENS_DATASET_URL (direct https:// link) and optionally FRAUDLENS_DATA_PATH.\n"
+        )
+    return path
+
+
 def load_dataset(filepath: Optional[Union[str, Path]] = None) -> pd.DataFrame:
     """
     Loads and validates the credit card fraud dataset from a CSV file.
@@ -133,7 +192,7 @@ def load_dataset(filepath: Optional[Union[str, Path]] = None) -> pd.DataFrame:
     -----------
     filepath : str or Path, optional
         Path to creditcard.csv. Defaults to FRAUDLENS_DATA_PATH, data/creditcard.csv,
-        or /var/data/creditcard.csv when persistent disk is mounted.
+        or /tmp/creditcard.csv when missing locally.
 
     Returns:
     --------
@@ -147,30 +206,55 @@ def load_dataset(filepath: Optional[Union[str, Path]] = None) -> pd.DataFrame:
     ValueError:
         If the file is empty, missing required columns, or contains invalid Class labels.
     """
-    downloaded_df: Optional[pd.DataFrame] = None
-    if filepath is None:
-        path = _resolve_default_data_path()
-        if not (path.is_file() and path.stat().st_size > 0):
-            downloaded_df = _maybe_download_dataset(path)
-    else:
-        path = Path(filepath)
-
-    if downloaded_df is not None:
-        return downloaded_df
-
-    # 1. Check if the file exists
-    if not path.is_file():
-        raise FileNotFoundError(
-            f"\n[ERROR] Dataset not found at: '{path}'\n\n"
-            f"HOW TO RESOLVE:\n"
-            f"1. Download 'creditcard.csv' from Kaggle:\n"
-            f"   https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud\n"
-            f"2. Place 'creditcard.csv' into: '{path}', OR\n"
-            f"3. Set FRAUDLENS_DATASET_URL (direct https:// link) and optionally FRAUDLENS_DATA_PATH.\n"
-        )
-
-    # 2-5. Parse and strictly validate CSV without altering or deleting rows
+    path = ensure_dataset_file(filepath)
     return _read_and_validate_csv(path)
+
+
+def count_duplicate_rows_chunked(df: pd.DataFrame, chunksize: int = 5000) -> int:
+    """
+    Counts exact duplicate rows in small chunks using 16-byte blake2b digests over
+    canonical row values to avoid Pandas full-table duplicated() memory spikes.
+    """
+    seen = set()
+    duplicate_rows = 0
+    n = len(df)
+    all_numeric = all(pd.api.types.is_numeric_dtype(dt) for dt in df.dtypes)
+
+    if all_numeric:
+        for start in range(0, n, chunksize):
+            sub = df.iloc[start : start + chunksize]
+            arr = sub.to_numpy(dtype=np.float64, copy=False)
+            if not arr.flags["C_CONTIGUOUS"]:
+                arr = np.ascontiguousarray(arr)
+            if np.any(arr == -0.0) or np.isnan(arr).any():
+                arr = arr.copy()
+                arr[arr == 0.0] = 0.0
+                arr[np.isnan(arr)] = -9.99999999999e123
+            raw_bytes = memoryview(arr.data).cast("B")
+            stride = arr.shape[1] * 8
+            for i in range(arr.shape[0]):
+                digest = hashlib.blake2b(
+                    raw_bytes[i * stride : (i + 1) * stride],
+                    digest_size=16,
+                ).digest()
+                if digest in seen:
+                    duplicate_rows += 1
+                else:
+                    seen.add(digest)
+        del seen
+        return duplicate_rows
+
+    for start in range(0, n, chunksize):
+        sub = df.iloc[start : start + chunksize]
+        row_hashes = pd.util.hash_pandas_object(sub, index=False).to_numpy(dtype=np.uint64)
+        for h in row_hashes:
+            hv = int(h)
+            if hv in seen:
+                duplicate_rows += 1
+            else:
+                seen.add(hv)
+    del seen
+    return duplicate_rows
 
 
 def get_dataset_summary(df: pd.DataFrame) -> Dict[str, Any]:
@@ -194,7 +278,7 @@ def get_dataset_summary(df: pd.DataFrame) -> Dict[str, Any]:
     total_rows = len(df)
     total_columns = len(df.columns)
     missing_values = int(df.isnull().sum().sum())
-    duplicate_rows = int(df.duplicated().sum())
+    duplicate_rows = count_duplicate_rows_chunked(df)
 
     counts = df["Class"].value_counts().to_dict()
     legit_count = int(counts.get(0, 0))

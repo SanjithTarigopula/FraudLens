@@ -116,7 +116,7 @@ FraudLens/
 ├── start.sh                           # One-command local dev launcher (FastAPI + Vite)
 ├── Dockerfile                         # Single-origin production container build
 ├── .dockerignore                      # Docker build exclusions
-├── render.yaml                        # Render web service + persistent disk blueprint
+├── render.yaml                        # Render Free Docker web service blueprint
 ├── app.py                             # Legacy/preserved Streamlit interface
 ├── data_utils.py                      # Data ingestion and validation utilities
 ├── model.py                           # ML pipelines, training, evaluation, explainability & batch scoring
@@ -188,16 +188,20 @@ PORT=8000 .venv/bin/python backend/run.py
 ```
 Nested React Router paths (such as `/analyzer`, `/models`, `/threshold`, `/batch`, `/explain`, `/history`, `/explorer`) fall back to `frontend/dist/index.html`, while `/api/*` routes always take priority.
 
-### 5. Public Deployment on Render (Docker + Persistent Disk)
-`Dockerfile`, `.dockerignore`, and `render.yaml` are configured for single-service deployment on Render:
-1. Ensure `data/creditcard.csv` and `ml/artifacts/fraudlens_bundle.joblib` are present in your build context (or supply an `https://` download URL via `FRAUDLENS_DATASET_URL` if deploying from a Git repo where `data/creditcard.csv` is gitignored).
+### 5. Public Deployment on Render (Free Plan, Docker)
+`Dockerfile`, `.dockerignore`, and `render.yaml` are configured for single-service Docker deployment on Render's **Free** plan (`plan: free`, no persistent disk required):
+1. Ensure `ml/artifacts/fraudlens_bundle.joblib` is tracked and pushed to GitHub (`data/creditcard.csv` stays excluded via `.gitignore`).
 2. Connect the repository in Render as a **Blueprint** (`render.yaml`) or **Web Service** using **Docker**.
-3. Attach a Persistent Disk mounted at `/var/data` (1 GB configured in `render.yaml`) and set:
-   - `FRAUDLENS_DB_PATH=/var/data/analysis_history.db`
-   - `FRAUDLENS_DATA_PATH=/app/data/creditcard.csv` (or `/var/data/creditcard.csv` if downloading via `FRAUDLENS_DATASET_URL`)
+3. Configure the environment variables (pre-populated in `render.yaml` except `FRAUDLENS_DATASET_URL`):
+   - `FRAUDLENS_DB_PATH=/tmp/analysis_history.db` *(ephemeral storage — analysis history resets when the free service sleeps, restarts, or redeploys)*
+   - `FRAUDLENS_DATA_PATH=/tmp/creditcard.csv`
    - `FRAUDLENS_BUNDLE_PATH=/app/ml/artifacts/fraudlens_bundle.joblib`
-   - `CORS_ORIGINS=https://your-service-name.onrender.com` (same-origin requests work automatically; specify exact origin if external access is needed)
+   - `FRAUDLENS_DATASET_URL=<direct https:// URL to creditcard.csv>`
+   - `CORS_ORIGINS=https://your-service-name.onrender.com` *(optional for external origins)*
 4. Render monitors `/api/health` and exposes the unified FraudLens app at a single HTTPS URL.
+
+> [!NOTE]
+> Render's Free plan provides ~512 MB RAM and ephemeral `/tmp` storage. Because loading the full 144 MB CSV (~284,807 rows) into Pandas alongside Python/Scikit-learn peaks around ~503–513 MB RSS, cold boots or concurrent requests can encounter out-of-memory limits on the 512 MB Free tier.
 
 ### 6. Legacy Streamlit Interface (Retained for Compatibility)
 ```bash

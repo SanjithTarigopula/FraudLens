@@ -30,15 +30,15 @@ COPY backend /app/backend
 COPY data /app/data
 COPY --from=frontend-builder /frontend/dist /app/frontend/dist
 
-# Ensure SQLite mount directory exists and verify pre-trained model bundle or warm-build if dataset is present
-RUN mkdir -p /var/data /app/data /app/ml/artifacts && \
+# Ensure runtime directories exist and verify pre-trained model bundle or warm-build if dataset is present
+RUN mkdir -p /tmp /app/data /app/ml/artifacts && \
     if [ -f /app/ml/artifacts/fraudlens_bundle.joblib ]; then \
       python -c "import joblib; b = joblib.load('/app/ml/artifacts/fraudlens_bundle.joblib'); assert {'baseline_model','balanced_model','results_baseline','results_balanced','y_test'}.issubset(b.keys())"; \
       echo "Verified existing trained model bundle /app/ml/artifacts/fraudlens_bundle.joblib."; \
     elif [ -f /app/data/creditcard.csv ]; then \
       python -c "from ml.artifacts.store import load_or_build_ml_bundle; load_or_build_ml_bundle()"; \
     else \
-      echo "Dataset not baked into image; supply creditcard.csv via disk or FRAUDLENS_DATASET_URL at runtime."; \
+      echo "Dataset not baked into image; configure FRAUDLENS_DATASET_URL (downloaded to FRAUDLENS_DATA_PATH) at runtime."; \
     fi
 
 EXPOSE 8000

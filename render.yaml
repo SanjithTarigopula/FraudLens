@@ -3,20 +3,16 @@ services:
     name: fraudlens
     runtime: docker
     dockerfilePath: ./Dockerfile
-    plan: starter
+    plan: free
     healthCheckPath: /api/health
     autoDeploy: true
-    disk:
-      name: fraudlens-data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
       - key: PYTHONUNBUFFERED
         value: "1"
       - key: FRAUDLENS_DB_PATH
-        value: /var/data/analysis_history.db
+        value: /tmp/analysis_history.db
       - key: FRAUDLENS_DATA_PATH
-        value: /var/data/creditcard.csv
+        value: /tmp/creditcard.csv
       - key: FRAUDLENS_BUNDLE_PATH
         value: /app/ml/artifacts/fraudlens_bundle.joblib
       - key: FRAUDLENS_DATASET_URL
