@@ -8,6 +8,7 @@ without persisting unnecessary raw feature vectors or sensitive cardholder data.
 """
 
 import json
+import os
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -17,15 +18,24 @@ from typing import Any, Dict, List, Optional, Union
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "data" / "analysis_history.db"
 
 
-def _connect(db_path: Union[str, Path] = DEFAULT_DB_PATH) -> sqlite3.Connection:
-    path = Path(db_path)
+def _resolve_db_path(db_path: Optional[Union[str, Path]] = None) -> Path:
+    if db_path is not None:
+        return Path(db_path)
+    env_path = os.environ.get("FRAUDLENS_DB_PATH", "").strip()
+    return Path(env_path) if env_path else DEFAULT_DB_PATH
+
+
+def _connect(db_path: Optional[Union[str, Path]] = None) -> sqlite3.Connection:
+    path = _resolve_db_path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), check_same_thread=False)
+    conn = sqlite3.connect(str(path), timeout=15.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=5000;")
     return conn
 
 
-def init_db(db_path: Union[str, Path] = DEFAULT_DB_PATH) -> None:
+def init_db(db_path: Optional[Union[str, Path]] = None) -> None:
     """Initializes the SQLite analysis_history table if it does not exist."""
     with _connect(db_path) as conn:
         conn.execute(
@@ -64,7 +74,7 @@ def save_analysis_record(
     alt_prediction_label: Optional[str] = None,
     alt_fraud_probability: Optional[float] = None,
     top_factors: Optional[List[Dict[str, Any]]] = None,
-    db_path: Union[str, Path] = DEFAULT_DB_PATH,
+    db_path: Optional[Union[str, Path]] = None,
 ) -> str:
     """
     Persists a single transaction analysis result and returns its unique analysis_id.
@@ -129,7 +139,7 @@ def list_analysis_records(
     search_query: str = "",
     prediction_filter: str = "All",
     limit: int = 200,
-    db_path: Union[str, Path] = DEFAULT_DB_PATH,
+    db_path: Optional[Union[str, Path]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Retrieves analysis history sorted newest-first, supporting text search
@@ -168,7 +178,7 @@ def list_analysis_records(
 
 def get_analysis_record(
     analysis_id: str,
-    db_path: Union[str, Path] = DEFAULT_DB_PATH,
+    db_path: Optional[Union[str, Path]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Fetches a single analysis record by its unique analysis_id."""
     init_db(db_path)
@@ -182,7 +192,7 @@ def get_analysis_record(
 
 def get_history_summary(
     recent_limit: int = 5,
-    db_path: Union[str, Path] = DEFAULT_DB_PATH,
+    db_path: Optional[Union[str, Path]] = None,
 ) -> Dict[str, Any]:
     """
     Computes live application statistics from persisted analysis history
@@ -235,7 +245,7 @@ def get_history_summary(
     }
 
 
-def clear_analysis_history(db_path: Union[str, Path] = DEFAULT_DB_PATH) -> int:
+def clear_analysis_history(db_path: Optional[Union[str, Path]] = None) -> int:
     """Deletes all records from analysis_history and returns the count deleted."""
     init_db(db_path)
     with _connect(db_path) as conn:

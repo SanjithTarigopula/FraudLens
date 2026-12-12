@@ -1,7 +1,7 @@
 """
 app.py
 ======
-FraudLens 2.0 — AI-Powered Transaction Risk Intelligence Platform.
+FraudLens — AI-Powered Transaction Risk Intelligence Platform.
 
 Minimalist dark SaaS aesthetic (#09090B / #111114 / #19191E) backed by
 genuine scikit-learn Logistic Regression pipelines, vectorized threshold
@@ -1224,7 +1224,7 @@ with st.container(key="top_navbar"):
             <div class="brand-lockup">
                 <div class="brand-mark">{brand_icon}</div>
                 <span class="brand-name">FraudLens</span>
-                <span class="brand-badge">v2.0</span>
+                <span class="brand-badge">ML Risk Studio</span>
             </div>
             """
         )

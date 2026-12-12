@@ -6,6 +6,7 @@ run_experiment() pipeline (StandardScaler + LogisticRegression fitted strictly
 on the 80% stratified training fold with random_state=42).
 """
 
+import os
 from pathlib import Path
 from typing import Any, Dict
 import joblib
@@ -15,16 +16,22 @@ from data_utils import load_dataset
 from model import TRANSACTION_FEATURE_ORDER, run_experiment
 
 ARTIFACTS_DIR = Path(__file__).resolve().parent
-BUNDLE_PATH = ARTIFACTS_DIR / "fraudlens_bundle.joblib"
+DEFAULT_BUNDLE_PATH = ARTIFACTS_DIR / "fraudlens_bundle.joblib"
+
+
+def _resolve_bundle_path() -> Path:
+    env_path = os.environ.get("FRAUDLENS_BUNDLE_PATH", "").strip()
+    return Path(env_path) if env_path else DEFAULT_BUNDLE_PATH
 
 
 def load_or_build_ml_bundle(df: pd.DataFrame = None, force_rebuild: bool = False) -> Dict[str, Any]:
     """
     Loads the cached authoritative Pipeline & evaluation bundle if available,
-    otherwise runs model.run_experiment(df) and caches it to ml/artifacts/.
+    otherwise runs model.run_experiment(df) and caches it to disk once.
     """
-    if BUNDLE_PATH.exists() and not force_rebuild:
-        bundle = joblib.load(BUNDLE_PATH)
+    bundle_path = _resolve_bundle_path()
+    if bundle_path.exists() and not force_rebuild:
+        bundle = joblib.load(bundle_path)
         required_keys = {
             "baseline_model",
             "balanced_model",
@@ -47,6 +54,6 @@ def load_or_build_ml_bundle(df: pd.DataFrame = None, force_rebuild: bool = False
         "feature_order": list(TRANSACTION_FEATURE_ORDER),
     }
 
-    ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
-    joblib.dump(bundle, BUNDLE_PATH)
+    bundle_path.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(bundle, bundle_path)
     return bundle

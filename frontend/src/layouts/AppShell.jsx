@@ -2,14 +2,14 @@ import React, { useState } from "react";
 import { Menu, ShieldCheck, X } from "lucide-react";
 
 export const NAV_ITEMS = [
-  { id: "overview", label: "Overview" },
-  { id: "analyzer", label: "Transaction Analyzer" },
-  { id: "batch", label: "Batch Scanner" },
-  { id: "models", label: "Model Comparison" },
-  { id: "threshold", label: "Threshold Lab" },
-  { id: "explain", label: "Explainability" },
-  { id: "history", label: "Analysis History" },
-  { id: "explorer", label: "Dataset Explorer" },
+  { id: "overview", path: "/", label: "Overview" },
+  { id: "analyzer", path: "/analyzer", label: "Transaction Analyzer" },
+  { id: "batch", path: "/batch", label: "Batch Scanner" },
+  { id: "models", path: "/models", label: "Model Comparison" },
+  { id: "threshold", path: "/threshold", label: "Threshold Lab" },
+  { id: "explain", path: "/explain", label: "Explainability" },
+  { id: "history", path: "/history", label: "Analysis History" },
+  { id: "explorer", path: "/explorer", label: "Dataset Explorer" },
 ];
 
 export default function AppShell({ activePage, onNavigate, health, children }) {
@@ -104,6 +104,15 @@ export default function AppShell({ activePage, onNavigate, health, children }) {
       <main className="flex-1 w-full max-w-[1200px] mx-auto px-4 sm:px-6 py-7 sm:py-9">
         {children}
       </main>
+
+      <footer className="border-t border-white/[0.06] bg-[#09090B] py-5 px-4 sm:px-6">
+        <div className="max-w-[1200px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[#71717A]">
+          <span>FraudLens — Imbalance-Aware Credit Card Fraud Detection</span>
+          <span>
+            Academic demonstration using the 2013 European Cardholders dataset; not a production banking fraud system.
+          </span>
+        </div>
+      </footer>
     </div>
   );
 }

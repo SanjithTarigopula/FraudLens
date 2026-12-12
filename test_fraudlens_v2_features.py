@@ -1,7 +1,7 @@
 """
 test_fraudlens_v2_features.py
 =============================
-Comprehensive verification suite for FraudLens 2.0 upgrades:
+Comprehensive verification suite for FraudLens feature upgrades:
 1. Threshold Simulator accuracy & consistency with sklearn metrics.
 2. Batch CSV validation (missing cols, empty, Class isolation, partial invalid rows)
    and dual-model batch predictions matching single-row predictions.
@@ -250,4 +250,4 @@ if __name__ == "__main__":
     test_explainability_and_coefficients()
     test_sqlite_history_persistence()
     test_streamlit_v2_pages_and_simulator()
-    print("\n[SUCCESS] ALL FRAUDLENS 2.0 TESTS PASSED!")
+    print("\n[SUCCESS] ALL FRAUDLENS FEATURE TESTS PASSED!")

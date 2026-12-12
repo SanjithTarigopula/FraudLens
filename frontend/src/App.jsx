@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
-import AppShell from "./layouts/AppShell";
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import AppShell, { NAV_ITEMS } from "./layouts/AppShell";
 import OverviewPage from "./pages/OverviewPage";
 import TransactionAnalyzerPage from "./pages/TransactionAnalyzerPage";
 import BatchScannerPage from "./pages/BatchScannerPage";
@@ -12,9 +13,24 @@ import { api } from "./services/api";
 import { TRANSACTION_FEATURES } from "./utils/formatters";
 
 const INITIAL_ZEROS = Object.fromEntries(TRANSACTION_FEATURES.map((f) => [f, 0]));
+const ID_TO_PATH = Object.fromEntries(NAV_ITEMS.map((item) => [item.id, item.path]));
+const PATH_TO_ID = Object.fromEntries(NAV_ITEMS.map((item) => [item.path, item.id]));
 
-export default function App() {
-  const [activePage, setActivePage] = useState("overview");
+function FraudLensRoutes() {
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const normalizedPath =
+    location.pathname.length > 1 && location.pathname.endsWith("/")
+      ? location.pathname.slice(0, -1)
+      : location.pathname;
+  const activePage = PATH_TO_ID[normalizedPath] || "overview";
+
+  const handleNavigate = (pageId) => {
+    const targetPath = ID_TO_PATH[pageId] || "/";
+    navigate(targetPath);
+  };
+
   const [health, setHealth] = useState(null);
   const [activeTx, setActiveTx] = useState({
     features: INITIAL_ZEROS,
@@ -66,7 +82,7 @@ export default function App() {
       save_to_history: true,
     });
     setActiveTx(next);
-    setActivePage("analyzer");
+    navigate("/analyzer");
   };
 
   const handleQuickSelectRow = async (rowIndex) => {
@@ -88,31 +104,51 @@ export default function App() {
       save_to_history: true,
     });
     setActiveTx(next);
-    setActivePage("analyzer");
+    navigate("/analyzer");
   };
 
   return (
-    <AppShell activePage={activePage} onNavigate={setActivePage} health={health}>
-      {activePage === "overview" && (
-        <OverviewPage
-          onNavigate={setActivePage}
-          onQuickAnalyzePrompt={handleQuickAnalyzePrompt}
-          onQuickSelectRow={handleQuickSelectRow}
+    <AppShell activePage={activePage} onNavigate={handleNavigate} health={health}>
+      <Routes>
+        <Route
+          path="/"
+          element={
+            <OverviewPage
+              onNavigate={handleNavigate}
+              onQuickAnalyzePrompt={handleQuickAnalyzePrompt}
+              onQuickSelectRow={handleQuickSelectRow}
+            />
+          }
         />
-      )}
-      {activePage === "analyzer" && (
-        <TransactionAnalyzerPage
-          activeTx={activeTx}
-          setActiveTx={setActiveTx}
-          onOpenExplainability={() => setActivePage("explain")}
+        <Route
+          path="/analyzer"
+          element={
+            <TransactionAnalyzerPage
+              activeTx={activeTx}
+              setActiveTx={setActiveTx}
+              onOpenExplainability={() => navigate("/explain")}
+            />
+          }
         />
-      )}
-      {activePage === "batch" && <BatchScannerPage />}
-      {activePage === "models" && <ModelComparisonPage />}
-      {activePage === "threshold" && <ThresholdLabPage />}
-      {activePage === "explain" && <ExplainabilityPage activeTx={activeTx} setActiveTx={setActiveTx} />}
-      {activePage === "history" && <AnalysisHistoryPage />}
-      {activePage === "explorer" && <DatasetExplorerPage />}
+        <Route path="/batch" element={<BatchScannerPage />} />
+        <Route path="/models" element={<ModelComparisonPage />} />
+        <Route path="/threshold" element={<ThresholdLabPage />} />
+        <Route
+          path="/explain"
+          element={<ExplainabilityPage activeTx={activeTx} setActiveTx={setActiveTx} />}
+        />
+        <Route path="/history" element={<AnalysisHistoryPage />} />
+        <Route path="/explorer" element={<DatasetExplorerPage />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
     </AppShell>
+  );
+}
+
+export default function App() {
+  return (
+    <BrowserRouter>
+      <FraudLensRoutes />
+    </BrowserRouter>
   );
 }

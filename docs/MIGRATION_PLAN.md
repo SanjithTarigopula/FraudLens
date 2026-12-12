@@ -1,4 +1,4 @@
-# FraudLens 2.0 — Full-Stack Architecture Audit & Migration Plan
+# FraudLens — Full-Stack Architecture Audit & Migration Plan
 
 ## 1. Existing Project Audit
 

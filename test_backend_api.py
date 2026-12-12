@@ -8,7 +8,9 @@ and SQLite history persistence.
 """
 
 import io
+import os
 import sys
+import tempfile
 from pathlib import Path
 import numpy as np
 from fastapi.testclient import TestClient
@@ -225,6 +227,57 @@ def run_backend_tests():
     r_del = client.delete("/api/history")
     assert r_del.status_code == 200
     print("[PASS] /api/history/*")
+
+    # 8. FRAUDLENS_DB_PATH environment override verification
+    import history_db
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        custom_db = Path(tmp_dir) / "nested" / "custom_history.db"
+        prev_db_env = os.environ.get("FRAUDLENS_DB_PATH")
+        os.environ["FRAUDLENS_DB_PATH"] = str(custom_db)
+        try:
+            history_db.init_db()
+            assert custom_db.exists(), "FRAUDLENS_DB_PATH did not create SQLite database at custom path"
+            temp_id = history_db.save_analysis_record(
+                transaction_amount=42.5,
+                model_used="Balanced Logistic Regression",
+                model_key="balanced",
+                predicted_class=0,
+                prediction_label="Legitimate",
+                fraud_probability=0.05,
+                threshold=0.5,
+                source_label="Env Override Test",
+            )
+            fetched = history_db.get_analysis_record(temp_id)
+            assert fetched is not None and fetched["analysis_id"] == temp_id
+        finally:
+            if prev_db_env is None:
+                os.environ.pop("FRAUDLENS_DB_PATH", None)
+            else:
+                os.environ["FRAUDLENS_DB_PATH"] = prev_db_env
+    print("[PASS] FRAUDLENS_DB_PATH override")
+
+    # 9. Unified SPA serving, nested routes & /api/* priority
+    from app.main import FRONTEND_DIST_DIR
+
+    assert (FRONTEND_DIST_DIR / "index.html").is_file(), (
+        f"Expected built frontend at {FRONTEND_DIST_DIR}. Run npm --prefix frontend run build first."
+    )
+    for spa_route in ("/", "/models", "/threshold", "/analyzer/nested"):
+        r_spa = client.get(spa_route)
+        assert r_spa.status_code == 200, f"{spa_route} returned {r_spa.status_code}"
+        assert "text/html" in r_spa.headers.get("content-type", "")
+        assert "FraudLens" in r_spa.text and '<div id="root">' in r_spa.text
+
+    asset_files = list((FRONTEND_DIST_DIR / "assets").glob("*.js"))
+    assert asset_files, "Expected compiled JS asset inside frontend/dist/assets"
+    r_asset = client.get(f"/assets/{asset_files[0].name}")
+    assert r_asset.status_code == 200
+
+    r_api_missing = client.get("/api/nonexistent")
+    assert r_api_missing.status_code == 404
+    assert r_api_missing.json().get("detail") == "API endpoint not found."
+    print("[PASS] Unified SPA fallback & /api/* priority")
     print("\n[SUCCESS] ALL FASTAPI BACKEND TESTS PASSED!")
 
 

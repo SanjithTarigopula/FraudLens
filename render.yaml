@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: fraudlens
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /api/health
+    autoDeploy: true
+    disk:
+      name: fraudlens-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: FRAUDLENS_DB_PATH
+        value: /var/data/analysis_history.db
+      # Optional: if deploying from a Git repo that excludes data/creditcard.csv,
+      # set FRAUDLENS_DATA_PATH=/var/data/creditcard.csv and/or FRAUDLENS_DATASET_URL
+      # - key: FRAUDLENS_DATA_PATH
+      #   value: /var/data/creditcard.csv
+      # - key: FRAUDLENS_DATASET_URL
+      #   sync: false
+      # - key: CORS_ORIGINS
+      #   sync: false

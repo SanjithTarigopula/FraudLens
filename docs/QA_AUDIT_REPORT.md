@@ -1,4 +1,4 @@
-# FraudLens 2.0 — Senior ML & Full-Stack QA Audit Report
+# FraudLens — Senior ML & Full-Stack QA Audit Report
 
 **Audit Date:** 2026-12-04  
 **Scope:** ML correctness, evaluation methodology, additive log-odds explainability, FastAPI API reliability & security, React frontend reliability, and automated test coverage.
@@ -42,6 +42,6 @@ All five Python test suites and the Vite production build passed after code fixe
 - `test_data_validation.py` — 6/6 data integrity & error tests passed.
 - `test_model_experiment.py` — feature isolation, 80/20 stratified split, scaler isolation, and held-out evaluation checks passed.
 - `test_transaction_feature.py` — inference, feature order, validation, explainability consistency, and Streamlit `AppTest` checks passed.
-- `test_fraudlens_v2_features.py` — threshold simulator accuracy/monotonicity, batch vs. single parity (`0.25`, `0.50`, `0.80`), `decision_function` explainability parity, SQLite CRUD, and Streamlit v2 `AppTest` checks passed.
+- `test_fraudlens_v2_features.py` — threshold simulator accuracy/monotonicity, batch vs. single parity (`0.25`, `0.50`, `0.80`), `decision_function` explainability parity, SQLite CRUD, and Streamlit `AppTest` checks passed.
 - `test_backend_api.py` — FastAPI `TestClient` suite passed (including response schema validation, `Class` leak rejection, missing features, CORS origin checks, SQLi search safety, `404` handling, header-only CSV rejection, and `nan` threshold rejection).
 - `npm --prefix frontend run build` — Vite production bundle built cleanly (`dist/index.html`, CSS, JS).

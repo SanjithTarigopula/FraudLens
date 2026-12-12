@@ -13,8 +13,10 @@ DESIGN RULES:
 - Provide clear, actionable error messages for beginners.
 """
 
+import os
 from pathlib import Path
-from typing import Tuple, Dict, Any
+from typing import Tuple, Dict, Any, Optional, Union
+import urllib.request
 import numpy as np
 import pandas as pd
 from sklearn.model_selection import train_test_split
@@ -27,14 +29,27 @@ REQUIRED_PCA_COLUMNS = [f"V{i}" for i in range(1, 29)]
 REQUIRED_COLUMNS = ["Time"] + REQUIRED_PCA_COLUMNS + ["Amount", "Class"]
 
 
-def load_dataset(filepath: str = str(DEFAULT_DATA_PATH)) -> pd.DataFrame:
+def _maybe_download_dataset(target_path: Path) -> None:
+    """Optionally fetches creditcard.csv from FRAUDLENS_DATASET_URL if configured."""
+    url = os.environ.get("FRAUDLENS_DATASET_URL", "").strip()
+    if not url:
+        return
+    if not url.startswith("https://"):
+        raise ValueError("FRAUDLENS_DATASET_URL must use https://.")
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_path.with_suffix(".csv.tmp")
+    urllib.request.urlretrieve(url, tmp_path)
+    tmp_path.replace(target_path)
+
+
+def load_dataset(filepath: Optional[Union[str, Path]] = None) -> pd.DataFrame:
     """
     Loads and validates the credit card fraud dataset from a CSV file.
 
     Parameters:
     -----------
-    filepath : str or Path
-        Path to creditcard.csv.
+    filepath : str or Path, optional
+        Path to creditcard.csv. Defaults to FRAUDLENS_DATA_PATH env var or data/creditcard.csv.
 
     Returns:
     --------
@@ -48,7 +63,13 @@ def load_dataset(filepath: str = str(DEFAULT_DATA_PATH)) -> pd.DataFrame:
     ValueError:
         If the file is empty, missing required columns, or contains invalid Class labels.
     """
-    path = Path(filepath)
+    if filepath is None:
+        resolved = os.environ.get("FRAUDLENS_DATA_PATH", "").strip() or str(DEFAULT_DATA_PATH)
+        path = Path(resolved)
+        if not path.exists():
+            _maybe_download_dataset(path)
+    else:
+        path = Path(filepath)
 
     # 1. Check if the file exists
     if not path.exists():

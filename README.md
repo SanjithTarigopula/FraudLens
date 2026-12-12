@@ -113,12 +113,16 @@ FraudLens/
 │   ├── PROJECT_DOCUMENTATION.md       # Comprehensive project report
 │   ├── TECHNICAL_EXPLANATION.md       # In-depth algorithmic explanation
 │   └── VIVA_PREPARATION.md            # Viva questions and defense answers
+├── start.sh                           # One-command local dev launcher (FastAPI + Vite)
+├── Dockerfile                         # Single-origin production container build
+├── .dockerignore                      # Docker build exclusions
+├── render.yaml                        # Render web service + persistent disk blueprint
 ├── app.py                             # Legacy/preserved Streamlit interface
 ├── data_utils.py                      # Data ingestion and validation utilities
 ├── model.py                           # ML pipelines, training, evaluation, explainability & batch scoring
 ├── history_db.py                      # SQLite analysis history persistence
 ├── icons.py                           # Lucide outline SVG helper for Streamlit
-├── test_backend_api.py                # FastAPI endpoint & ML parity tests
+├── test_backend_api.py                # FastAPI endpoint, SPA routing & ML parity tests
 ├── test_fraudlens_v2_features.py      # Threshold simulator, batch CSV, explainability & AppTest suite
 ├── test_data_validation.py            # Unit tests for data loading
 ├── test_model_experiment.py           # Unit tests for ML pipeline & split
@@ -142,9 +146,16 @@ Place the file at:
 ```text
 data/creditcard.csv
 ```
-*(Large CSV datasets are excluded from Git via `.gitignore`.)*
+*(Large CSV datasets are excluded from Git via `.gitignore`, while the local copy is included in Docker builds unless overridden via `FRAUDLENS_DATA_PATH` or `FRAUDLENS_DATASET_URL`.)*
 
-### 2. Python Environment & Backend Setup
+### 2. One-Command Local Development
+Once Python and frontend dependencies are installed, launch both FastAPI (`8000`) and Vite (`5173`) with one command:
+```bash
+./start.sh
+```
+Open **`http://localhost:5173`**. Vite proxies `/api/*` requests to `http://127.0.0.1:8000`, and pressing `Ctrl+C` stops both servers cleanly.
+
+### 3. Manual Python & Frontend Setup
 ```bash
 # Create and activate the project virtual environment
 python3 -m venv .venv
@@ -159,30 +170,36 @@ pip install -r backend/requirements.txt
 .venv/bin/python backend/run.py
 ```
 
-### 3. Frontend Setup (React + Vite)
 In a separate terminal:
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
-Open the React application at **`http://localhost:5173`** (Vite proxies `/api/*` requests directly to `http://127.0.0.1:8000`, and FastAPI CORS permits `http://localhost:5173`).
 
-### 4. Production Build & Serving
+### 4. Unified Single-Origin Production Mode
+In production, FastAPI serves the built React SPA (`frontend/dist`) and all `/api/*` endpoints from **one URL**:
 ```bash
-# Build optimized static React assets into frontend/dist/
-cd frontend
-npm run build
+# 1. Build optimized static React assets into frontend/dist/
+npm --prefix frontend run build
 
-# Optional: preview production frontend bundle locally
-npm run preview
-```
-Run the FastAPI backend in production mode using Uvicorn:
-```bash
+# 2. Start the unified FastAPI + SPA server (default http://localhost:8000)
 PORT=8000 .venv/bin/python backend/run.py
 ```
+Nested React Router paths (such as `/analyzer`, `/models`, `/threshold`, `/batch`, `/explain`, `/history`, `/explorer`) fall back to `frontend/dist/index.html`, while `/api/*` routes always take priority.
 
-### 5. Legacy Streamlit Interface (Retained for Compatibility)
+### 5. Public Deployment on Render (Docker + Persistent Disk)
+`Dockerfile`, `.dockerignore`, and `render.yaml` are configured for single-service deployment on Render:
+1. Ensure `data/creditcard.csv` and `ml/artifacts/fraudlens_bundle.joblib` are present in your build context (or supply an `https://` download URL via `FRAUDLENS_DATASET_URL` if deploying from a Git repo where `data/creditcard.csv` is gitignored).
+2. Connect the repository in Render as a **Blueprint** (`render.yaml`) or **Web Service** using **Docker**.
+3. Attach a Persistent Disk mounted at `/var/data` (1 GB configured in `render.yaml`) and set:
+   - `FRAUDLENS_DB_PATH=/var/data/analysis_history.db`
+   - `FRAUDLENS_DATA_PATH=/app/data/creditcard.csv` (or `/var/data/creditcard.csv` if downloading via `FRAUDLENS_DATASET_URL`)
+   - `FRAUDLENS_BUNDLE_PATH=/app/ml/artifacts/fraudlens_bundle.joblib`
+   - `CORS_ORIGINS=https://your-service-name.onrender.com` (same-origin requests work automatically; specify exact origin if external access is needed)
+4. Render monitors `/api/health` and exposes the unified FraudLens app at a single HTTPS URL.
+
+### 6. Legacy Streamlit Interface (Retained for Compatibility)
 ```bash
 .venv/bin/streamlit run app.py
 # Or in headless/sandboxed environments:
@@ -220,10 +237,10 @@ FraudLens includes five automated test suites verifying the ML core, FastAPI end
 # 3. Single-transaction inference, explainability & Streamlit AppTest
 .venv/bin/python test_transaction_feature.py
 
-# 4. Threshold simulator, batch CSV, SQLite & v2 AppTest
+# 4. Threshold simulator, batch CSV, SQLite & Streamlit AppTest
 .venv/bin/python test_fraudlens_v2_features.py
 
-# 5. FastAPI backend endpoints & model parity
+# 5. FastAPI backend endpoints, SPA fallback & ML parity
 .venv/bin/python test_backend_api.py
 ```
 
@@ -241,7 +258,7 @@ Comprehensive technical documentation has been prepared inside the `docs/` folde
 
 ## 11. Security Disclaimer
 
-FraudLens is an **educational research prototype** designed to demonstrate class-imbalance mitigation techniques in machine learning. Production banking systems incorporate real-time streaming architectures, behavioral biometrics, device fingerprinting, geolocation velocity, and dynamic adaptive decision thresholds.
+FraudLens is an **academic demonstration and educational research prototype** designed to study class-imbalance mitigation techniques in machine learning. It is **not** a production banking fraud prevention system. Production financial systems incorporate real-time streaming architectures, behavioral biometrics, device fingerprinting, geolocation velocity, and dynamic adaptive decision thresholds.
 
 ---
 

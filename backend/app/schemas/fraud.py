@@ -1,7 +1,7 @@
 """
 backend/app/schemas/fraud.py
 ============================
-Strict Pydantic request and response schemas for FraudLens 2.0 API endpoints.
+Strict Pydantic request and response schemas for FraudLens API endpoints.
 """
 
 import math
