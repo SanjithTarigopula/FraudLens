@@ -14,6 +14,7 @@ FROM python:3.11-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=8000 \
+    MPLBACKEND=Agg \
     MPLCONFIGDIR=/tmp/matplotlib_cache \
     FRAUDLENS_FRONTEND_DIST=/app/frontend/dist
 
@@ -30,8 +31,9 @@ COPY backend /app/backend
 COPY data /app/data
 COPY --from=frontend-builder /frontend/dist /app/frontend/dist
 
-# Ensure runtime directories exist and verify pre-trained model bundle or warm-build if dataset is present
+# Ensure runtime directories exist, verify backend imports, and verify pre-trained model bundle
 RUN mkdir -p /tmp /app/data /app/ml/artifacts && \
+    python -c "import sys; sys.path.insert(0, '/app'); sys.path.insert(0, '/app/backend'); import app.main; print('Verified FastAPI entrypoint imports.')" && \
     if [ -f /app/ml/artifacts/fraudlens_bundle.joblib ]; then \
       python -c "import joblib; b = joblib.load('/app/ml/artifacts/fraudlens_bundle.joblib'); assert {'baseline_model','balanced_model','results_baseline','results_balanced','y_test'}.issubset(b.keys())"; \
       echo "Verified existing trained model bundle /app/ml/artifacts/fraudlens_bundle.joblib."; \
