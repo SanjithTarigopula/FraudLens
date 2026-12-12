@@ -43,7 +43,11 @@ ml/artifacts/*.pkl
 
 # Local SQLite database
 data/*.db
+data/*.db-shm
+data/*.db-wal
 *.db
+*.db-shm
+*.db-wal
 
 # Temporary & Log Files
 *.log
@@ -60,6 +64,7 @@ Thumbs.db
 
 # Include trained FraudLens models
 !models/*.joblib
+!ml/artifacts/fraudlens_bundle.joblib
 
 # Streamlit local credentials
 .streamlit/credentials.toml

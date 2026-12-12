@@ -13,33 +13,116 @@ DESIGN RULES:
 - Provide clear, actionable error messages for beginners.
 """
 
+import logging
 import os
 from pathlib import Path
 from typing import Tuple, Dict, Any, Optional, Union
+import urllib.error
 import urllib.request
 import numpy as np
 import pandas as pd
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import RobustScaler
 
+logger = logging.getLogger("fraudlens.data")
+
 DEFAULT_DATA_PATH = Path(__file__).resolve().parent / "data" / "creditcard.csv"
+PERSISTENT_DISK_DIR = Path("/var/data")
 
 # The 31 required columns in the Kaggle Credit Card Fraud dataset
 REQUIRED_PCA_COLUMNS = [f"V{i}" for i in range(1, 29)]
 REQUIRED_COLUMNS = ["Time"] + REQUIRED_PCA_COLUMNS + ["Amount", "Class"]
 
 
-def _maybe_download_dataset(target_path: Path) -> None:
-    """Optionally fetches creditcard.csv from FRAUDLENS_DATASET_URL if configured."""
+def _resolve_default_data_path() -> Path:
+    """Resolves dataset path using FRAUDLENS_DATA_PATH, local file, or writable storage."""
+    configured = os.environ.get("FRAUDLENS_DATA_PATH", "").strip()
+    if configured:
+        return Path(configured)
+    if DEFAULT_DATA_PATH.is_file() and DEFAULT_DATA_PATH.stat().st_size > 0:
+        return DEFAULT_DATA_PATH
+    if PERSISTENT_DISK_DIR.is_dir() and os.access(PERSISTENT_DISK_DIR, os.W_OK):
+        return PERSISTENT_DISK_DIR / "creditcard.csv"
+    if DEFAULT_DATA_PATH.parent.exists() and os.access(DEFAULT_DATA_PATH.parent, os.W_OK):
+        return DEFAULT_DATA_PATH
+    return Path("/tmp/fraudlens/creditcard.csv")
+
+
+def _read_and_validate_csv(path: Path) -> pd.DataFrame:
+    """Reads and validates schema and binary Class labels for a dataset CSV."""
+    try:
+        df = pd.read_csv(path)
+    except pd.errors.EmptyDataError:
+        raise ValueError(f"[ERROR] The CSV file at '{path}' is completely empty.")
+    except Exception as e:
+        raise ValueError(f"[ERROR] Unable to parse or read CSV file at '{path}'. Details: {e}")
+
+    if df.empty:
+        raise ValueError(f"[ERROR] The dataset at '{path}' contains 0 rows.")
+
+    missing_columns = [col for col in REQUIRED_COLUMNS if col not in df.columns]
+    if missing_columns:
+        raise ValueError(
+            f"[ERROR] Invalid dataset format! Missing {len(missing_columns)} required column(s):\n"
+            f"  {missing_columns}\n"
+            f"Expected 31 columns: Time, V1 through V28, Amount, and Class."
+        )
+
+    unique_labels = set(df["Class"].dropna().unique())
+    if not unique_labels.issubset({0, 1}):
+        invalid_labels = unique_labels - {0, 1}
+        raise ValueError(
+            f"[ERROR] Target column 'Class' contains unexpected non-binary labels: {invalid_labels}.\n"
+            f"Expected binary labels: 0 (Legitimate) and 1 (Fraudulent)."
+        )
+
+    return df
+
+
+def _maybe_download_dataset(target_path: Path) -> Optional[pd.DataFrame]:
+    """
+    Fetches and validates creditcard.csv from FRAUDLENS_DATASET_URL if configured
+    and the local dataset is unavailable. Returns the validated DataFrame when downloaded.
+    """
     url = os.environ.get("FRAUDLENS_DATASET_URL", "").strip()
     if not url:
-        return
+        return None
     if not url.startswith("https://"):
-        raise ValueError("FRAUDLENS_DATASET_URL must use https://.")
+        raise ValueError("FRAUDLENS_DATASET_URL must use a direct https:// download URL.")
+
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = target_path.with_suffix(".csv.tmp")
-    urllib.request.urlretrieve(url, tmp_path)
-    tmp_path.replace(target_path)
+    tmp_path = target_path.parent / f".{target_path.name}.{os.getpid()}.tmp"
+    logger.info("Dataset missing at %s; downloading from FRAUDLENS_DATASET_URL...", target_path)
+
+    req = urllib.request.Request(url, headers={"User-Agent": "FraudLens/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=180) as response, open(tmp_path, "wb") as out_file:
+            status = getattr(response, "status", 200)
+            if status is not None and int(status) >= 400:
+                raise ValueError(f"Dataset download failed with HTTP status {status}.")
+            while True:
+                chunk = response.read(1024 * 1024)
+                if not chunk:
+                    break
+                out_file.write(chunk)
+
+        if not tmp_path.exists() or tmp_path.stat().st_size == 0:
+            raise ValueError("Downloaded dataset file is empty.")
+
+        validated_df = _read_and_validate_csv(tmp_path)
+        tmp_path.replace(target_path)
+        logger.info("Downloaded and validated dataset (%d rows) at %s.", len(validated_df), target_path)
+        return validated_df
+    except Exception as exc:
+        raise ValueError(
+            f"Failed to download a valid FraudLens dataset from FRAUDLENS_DATASET_URL: {exc}"
+        ) from exc
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
 
 
 def load_dataset(filepath: Optional[Union[str, Path]] = None) -> pd.DataFrame:
@@ -49,7 +132,8 @@ def load_dataset(filepath: Optional[Union[str, Path]] = None) -> pd.DataFrame:
     Parameters:
     -----------
     filepath : str or Path, optional
-        Path to creditcard.csv. Defaults to FRAUDLENS_DATA_PATH env var or data/creditcard.csv.
+        Path to creditcard.csv. Defaults to FRAUDLENS_DATA_PATH, data/creditcard.csv,
+        or /var/data/creditcard.csv when persistent disk is mounted.
 
     Returns:
     --------
@@ -63,58 +147,30 @@ def load_dataset(filepath: Optional[Union[str, Path]] = None) -> pd.DataFrame:
     ValueError:
         If the file is empty, missing required columns, or contains invalid Class labels.
     """
+    downloaded_df: Optional[pd.DataFrame] = None
     if filepath is None:
-        resolved = os.environ.get("FRAUDLENS_DATA_PATH", "").strip() or str(DEFAULT_DATA_PATH)
-        path = Path(resolved)
-        if not path.exists():
-            _maybe_download_dataset(path)
+        path = _resolve_default_data_path()
+        if not (path.is_file() and path.stat().st_size > 0):
+            downloaded_df = _maybe_download_dataset(path)
     else:
         path = Path(filepath)
 
+    if downloaded_df is not None:
+        return downloaded_df
+
     # 1. Check if the file exists
-    if not path.exists():
+    if not path.is_file():
         raise FileNotFoundError(
             f"\n[ERROR] Dataset not found at: '{path}'\n\n"
             f"HOW TO RESOLVE:\n"
             f"1. Download 'creditcard.csv' from Kaggle:\n"
             f"   https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud\n"
-            f"2. Ensure the 'data/' directory exists in the project root.\n"
-            f"3. Place 'creditcard.csv' into the folder: '{path}'\n"
+            f"2. Place 'creditcard.csv' into: '{path}', OR\n"
+            f"3. Set FRAUDLENS_DATASET_URL (direct https:// link) and optionally FRAUDLENS_DATA_PATH.\n"
         )
 
-    # 2. Read the CSV file safely
-    try:
-        df = pd.read_csv(path)
-    except pd.errors.EmptyDataError:
-        raise ValueError(f"[ERROR] The CSV file at '{path}' is completely empty.")
-    except Exception as e:
-        raise ValueError(f"[ERROR] Unable to parse or read CSV file at '{path}'. Details: {e}")
-
-    # 3. Check for empty dataframe
-    if df.empty:
-        raise ValueError(f"[ERROR] The dataset at '{path}' contains 0 rows.")
-
-    # 4. Check for required columns
-    missing_columns = [col for col in REQUIRED_COLUMNS if col not in df.columns]
-    if missing_columns:
-        raise ValueError(
-            f"[ERROR] Invalid dataset format! Missing {len(missing_columns)} required column(s):\n"
-            f"  {missing_columns}\n"
-            f"Expected 31 columns: Time, V1 through V28, Amount, and Class."
-        )
-
-    # 5. Verify that 'Class' contains strictly binary labels (0 and 1)
-    unique_labels = set(df["Class"].dropna().unique())
-    if not unique_labels.issubset({0, 1}):
-        invalid_labels = unique_labels - {0, 1}
-        raise ValueError(
-            f"[ERROR] Target column 'Class' contains unexpected non-binary labels: {invalid_labels}.\n"
-            f"Expected binary labels: 0 (Legitimate) and 1 (Fraudulent)."
-        )
-
-    # Note: We do NOT delete or silently alter rows (e.g. dropna or drop_duplicates)
-    # in order to maintain data integrity and avoid silent data alteration.
-    return df
+    # 2-5. Parse and strictly validate CSV without altering or deleting rows
+    return _read_and_validate_csv(path)
 
 
 def get_dataset_summary(df: pd.DataFrame) -> Dict[str, Any]:

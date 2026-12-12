@@ -5,8 +5,11 @@ Automated test suite verifying dataset loading, validation rules,
 error handling, and statistical summary reporting in data_utils.py.
 """
 
+import io
+import os
 import tempfile
 from pathlib import Path
+from unittest import mock
 import pandas as pd
 
 from data_utils import (
@@ -134,6 +137,69 @@ def test_empty_csv_error():
             tmp_path.unlink()
 
 
+def test_remote_dataset_download_and_caching():
+    """Verifies FRAUDLENS_DATASET_URL validation, download-before-save check, and caching."""
+    print("\n--- Test 7: FRAUDLENS_DATASET_URL Download, Validation & Skip-If-Cached ---")
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        target_csv = Path(tmp_dir) / "creditcard.csv"
+        prev_data = os.environ.get("FRAUDLENS_DATA_PATH")
+        prev_url = os.environ.get("FRAUDLENS_DATASET_URL")
+        os.environ["FRAUDLENS_DATA_PATH"] = str(target_csv)
+        try:
+            # 1. Non-HTTPS URL rejected
+            os.environ["FRAUDLENS_DATASET_URL"] = "http://insecure.example.com/creditcard.csv"
+            try:
+                load_dataset()
+                assert False, "Expected ValueError for http:// FRAUDLENS_DATASET_URL"
+            except ValueError as err:
+                assert "https://" in str(err)
+
+            # 2. Invalid/HTML download rejected BEFORE replacing target_csv
+            class FakeResp:
+                def __init__(self, payload: bytes):
+                    self.status = 200
+                    self._bio = io.BytesIO(payload)
+                def read(self, n=-1):
+                    return self._bio.read(n)
+                def __enter__(self):
+                    return self
+                def __exit__(self, *args):
+                    return False
+
+            os.environ["FRAUDLENS_DATASET_URL"] = "https://example.com/bad.csv"
+            with mock.patch("data_utils.urllib.request.urlopen", return_value=FakeResp(b"<html>bad</html>")):
+                try:
+                    load_dataset()
+                    assert False, "Expected ValueError for invalid HTML dataset response"
+                except ValueError:
+                    pass
+            assert not target_csv.exists(), "Invalid download must never be saved to target path"
+
+            # 3. Valid CSV downloaded, validated, saved, and skipped on second load
+            valid_csv_bytes = pd.DataFrame({col: [0.0] if col != "Class" else [0] for col in REQUIRED_COLUMNS}).to_csv(index=False).encode("utf-8")
+            os.environ["FRAUDLENS_DATASET_URL"] = "https://example.com/creditcard.csv"
+            with mock.patch("data_utils.urllib.request.urlopen", return_value=FakeResp(valid_csv_bytes)) as mocked_open:
+                df1 = load_dataset()
+                assert len(df1) == 1
+                assert target_csv.exists()
+                assert mocked_open.call_count == 1
+
+                # Second load must reuse local cached file without downloading again
+                df2 = load_dataset()
+                assert len(df2) == 1
+                assert mocked_open.call_count == 1
+            print("  [PASS] FRAUDLENS_DATASET_URL download, schema validation, and restart caching verified.")
+        finally:
+            if prev_data is None:
+                os.environ.pop("FRAUDLENS_DATA_PATH", None)
+            else:
+                os.environ["FRAUDLENS_DATA_PATH"] = prev_data
+            if prev_url is None:
+                os.environ.pop("FRAUDLENS_DATASET_URL", None)
+            else:
+                os.environ["FRAUDLENS_DATASET_URL"] = prev_url
+
+
 if __name__ == "__main__":
     test_real_dataset_loading_and_integrity()
     test_summary_and_fraud_percentage_calculation()
@@ -141,4 +207,5 @@ if __name__ == "__main__":
     test_missing_columns_error()
     test_invalid_class_labels_error()
     test_empty_csv_error()
-    print("\n[SUCCESS] ALL 6 VALIDATION TESTS PASSED SUCCESSFULLY!")
+    test_remote_dataset_download_and_caching()
+    print("\n[SUCCESS] ALL 7 VALIDATION TESTS PASSED SUCCESSFULLY!")
